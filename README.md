@@ -1,4 +1,3 @@
-```markdown
 # Open5GS 5G SA in Docker (Arch and Ubuntu)
 
 Everything runs in containers: **MongoDB + Open5GS 5GC (NRF, UDR, UDM, AUSF, PCF, NSSF, BSF, AMF, SMF, UPF) + UERANSIM (simulated gNB and UE)**.
@@ -63,4 +62,3 @@ make test       # Runs the entire suite
 ```
 
 The tests show `PASS` or `FAIL` and display the relevant logs when something fails. If the data plane fails, check NAT on the UPF and the host's firewall/forwarding rules as described in the common problems section.
-```
