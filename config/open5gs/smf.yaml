@@ -1,0 +1,28 @@
+smf:
+  sbi:
+    server:
+      - address: 10.10.0.12
+        port: 7777
+    client:
+      nrf:
+        - uri: http://10.10.0.10:7777
+  pfcp:
+    server:
+      - address: 10.10.0.12
+    client:
+      upf:
+        - address: 10.10.0.13
+  gtpc:
+    server:
+      - address: 10.10.0.12
+  gtpu:
+    server:
+      - address: 10.10.0.12
+  session:
+    - subnet: 10.45.0.0/16
+      gateway: 10.45.0.1
+  dns:
+    - 8.8.8.8
+    - 1.1.1.1
+  mtu: 1400
+  freeDiameter: /etc/freeDiameter/smf.conf

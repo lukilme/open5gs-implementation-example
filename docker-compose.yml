@@ -1,0 +1,363 @@
+# The general idea here is to set up a 5G Standalone (SA) mobile network
+# in a local environment, using a radio and cellular simulator (UERANSIM).
+# ---
+# 其基本思路是在本地环境中搭建一个 5G 独立组网（SA）
+# 移动网络，并使用无线与蜂窝网络模拟器（UERANSIM
+name: open5gs-5g
+
+# YAML anchors that define base images, avoiding service duplication.
+# ---
+# 使用 YAML 锚点（anchors）定义基础镜像，从而避免服务配置重复。
+x-open5gs: &open5gs
+  image: open5gs-core:locals
+  build:
+    context: ./open5gs
+  restart: unless-stopped
+
+x-ueransim: &ueransim
+  image: ueransim:local
+  build:
+    context: ./ueransim
+
+
+services:
+# NoSQL database (MongoDB) to store 
+# subscriber profiles (IMSI), including a healthcheck.
+# --- 
+# 使用 NoSQL 数据库（MongoDB）存储用户（订阅者）
+# 配置信息（IMSI），并包含健康检查机制。
+  mongo:
+    image: mongo:6.0
+    container_name: o5g-mongo
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      core:
+        ipv4_address: 10.10.0.2
+
+# A seed script to automatically register test SIM cards 
+# in the database. While not strictly necessary for 
+# operation, it ensures that write functions are at least functional.
+# --- 
+# 配置一个初始化脚本（seed script），用于自动将测试用 SIM 卡注册到数据库中。
+# 虽然这对于系统运行并非绝对必要，但它能确保数据库的写入功能至少是正常的。
+  seed:
+    image: mongo:6.0
+    container_name: o5g-seed
+    restart: "no"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    volumes:
+      - ./scripts/seed.js:/seed.js:ro
+    command: ["mongosh", "--quiet", "mongodb://10.10.0.2:27017/open5gs", "/seed.js"]
+    networks:
+      core:
+        ipv4_address: 10.10.0.3
+
+# 5G Core Control Plane
+# All components utilize the 'open5gs' anchor, mounting their 
+# respective `.yaml` files in read-only (`:ro`) mode; naturally, 
+# they all depend on the NRF (Network Repository Function) 
+# being available first.
+# ---
+# 5G 核心网控制面
+# 所有组件均引用 'open5gs' 锚点，并以只读（':ro'）模式挂载各自的 
+# '.yaml' 配置文件；此外，这些组件的正常运行均依赖于 NRF（网络存储库功能，
+# Network Repository Function）的先行就绪。
+
+
+
+# Network Repository Function: The central 'catalog' 
+# for 5G. All other network functions register here to 
+# discover the locations of other functions and the 
+# services they offer.
+# ---
+# 网络存储库功能（Network Repository Function，NRF）：5G 系统的核心“目录”。
+# 其他所有网络功能均在此注册，以便发现其他网络功能的位置及其所提供的服务。
+  nrf:
+    <<: *open5gs
+    container_name: o5g-nrf
+    command: ["open5gs-nrfd", "-c", "/etc/open5gs/nrf.yaml"]
+    volumes:
+      - ./config/open5gs/nrf.yaml:/etc/open5gs/nrf.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.10
+
+
+# Unified Data Management (UDM): Generates credentials and 
+# manages subscription data by querying the Unified Data 
+# Repository (UDR), which serves as the direct read/write 
+# interface to the MongoDB database.
+# ---
+# 统一数据管理（Unified Data Management，UDM）：负责生成凭据并管理订阅数据；
+# 它通过查询统一数据存储库（UDR）来完成此操作，而 UDR 充当了 
+# MongoDB 数据库的直接读写接口。
+  udr:
+    <<: *open5gs
+    container_name: o5g-udr
+    command: ["open5gs-udrd", "-c", "/etc/open5gs/udr.yaml"]
+    volumes:
+      - ./config/open5gs/udr.yaml:/etc/open5gs/udr.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.16
+    depends_on:
+      nrf:
+        condition: service_started
+      mongo:
+        condition: service_healthy
+  udm:
+    <<: *open5gs
+    container_name: o5g-udm
+    command: ["open5gs-udmd", "-c", "/etc/open5gs/udm.yaml"]
+    volumes:
+      - ./config/open5gs/udm.yaml:/etc/open5gs/udm.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.15
+    depends_on:
+      nrf:
+        condition: service_started
+      mongo:
+        condition: service_healthy
+
+# Session Management Function: Manages data sessions (PDU Sessions), 
+# allocates IP addresses to mobile devices, and controls the 
+# User Plane Function (UPF) via the N4 interface.
+# ---
+# 认证服务器功能（Authentication Server Function，AUSF）：对用户 SIM 卡执行加密认证（5G-AKA）。
+  ausf:
+    <<: *open5gs
+    container_name: o5g-ausf
+    command: ["open5gs-ausfd", "-c", "/etc/open5gs/ausf.yaml"]
+    volumes:
+      - ./config/open5gs/ausf.yaml:/etc/open5gs/ausf.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.14
+    depends_on:
+      nrf:
+        condition: service_started
+      mongo:
+        condition: service_healthy
+
+# Policy Control Function: Defines Quality of Service (QoS) 
+# rules, bandwidth limits, and charging policies; it is also 
+# connected to the MongoDB database.
+# ---
+# 策略控制功能（Policy Control Function，PCF）：定义服务质量（QoS）
+# 规则、带宽限制及计费策略；该功能也与 MongoDB 数据库相连。
+  pcf:
+    <<: *open5gs
+    container_name: o5g-pcf
+    command: ["open5gs-pcfd", "-c", "/etc/open5gs/pcf.yaml"]
+    volumes:
+      - ./config/open5gs/pcf.yaml:/etc/open5gs/pcf.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.17
+    depends_on:
+      nrf:
+        condition: service_started
+      mongo:
+        condition: service_healthy
+# Policy Control Function: Defines Quality of Service (QoS) 
+# rules, bandwidth limits, and charging policies; it is also connected to the MongoDB database.
+# ---
+# 策略控制功能（Policy Control Function，PCF）：定义服务质量（QoS）
+# 规则、带宽限制及计费策略；该功能也与 MongoDB 数据库相连。
+  nssf:
+    <<: *open5gs
+    container_name: o5g-nssf
+    command: ["open5gs-nssfd", "-c", "/etc/open5gs/nssf.yaml"]
+    volumes:
+      - ./config/open5gs/nssf.yaml:/etc/open5gs/nssf.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.18
+    depends_on:
+      nrf:
+        condition: service_started
+
+# Binding Support Function: Maintains the association between 
+# a user's IP address and the specific instance of the 
+# Policy Control Function (PCF) responsible for their session.
+# --- 
+# 绑定支持功能（Binding Support Function，BSF）：维护用户 IP 
+# 地址与负责其会话的特定策略控制功能（PCF）实例之间的关联关系。
+  bsf:
+    <<: *open5gs
+    container_name: o5g-bsf
+    command: ["open5gs-bsfd", "-c", "/etc/open5gs/bsf.yaml"]
+    volumes:
+      - ./config/open5gs/bsf.yaml:/etc/open5gs/bsf.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.19
+    depends_on:
+      nrf:
+        condition: service_started
+
+# Access and Mobility Management Function: The entry point 
+# for signaling from antennas (N2 interface). It manages 
+# registration, initial authentication, and device mobility. 
+# Its health check verifies that SCTP port 38412 (NGAP protocol) 
+# is open before authorizing an antenna (gNB).
+# ---
+# 接入与移动性管理功能（Access and Mobility Management Function，AMF）：来自天线
+#（即 gNB，通过 N2 接口）的信令接入点。它负责管理注册、初始认证以及设备移动性。
+# 在授权天线（gNB）接入之前，它会进行健康检查，验证 SCTP 38412 端口
+#（NGAP 协议）是否处于开启状态。
+
+  amf:
+    <<: *open5gs
+    container_name: o5g-amf
+    command: ["open5gs-amfd", "-c", "/etc/open5gs/amf.yaml"]
+    volumes:
+      - ./config/open5gs/amf.yaml:/etc/open5gs/amf.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.11
+    depends_on:
+      nrf:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q 38412 /proc/net/sctp/eps"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+
+# Session Management Function: Manages data sessions (PDU Sessions), 
+# allocates IP addresses to mobile devices, and controls the 
+# User Plane Function (UPF) via the N4 interface.
+# ---
+# 会话管理功能（Session Management Function，SMF）：负责管理数据会话
+#（PDU 会话），为移动设备分配 IP 地址，并通过 N4 接口控制用户面功能（UPF）。
+  smf:
+    <<: *open5gs
+    container_name: o5g-smf
+    command: ["open5gs-smfd", "-c", "/etc/open5gs/smf.yaml"]
+    volumes:
+      - ./config/open5gs/smf.yaml:/etc/open5gs/smf.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.12
+    depends_on:
+      nrf:
+        condition: service_started
+
+# User Plane Function: This is the router through which the 
+# user's internet traffic actually passes (via the N3 interface 
+#from the antenna and the N6 interface toward the internet).
+# ---
+# 用户面功能：这是用户互联网流量实际经过的路由器（通过连接天线的 N3 
+# 接口以及指向互联网的 N6 接口）。
+  upf:
+    <<: *open5gs
+    container_name: o5g-upf
+    entrypoint: ["/bin/bash", "/entrypoint.sh"]
+    depends_on:
+      nrf:
+        condition: service_started
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+    volumes:
+      - ./config/open5gs/upf.yaml:/etc/open5gs/upf.yaml:ro
+      - ./scripts/upf-entrypoint.sh:/entrypoint.sh:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.13
+# Simulates a 5G base station (gNodeB). It only starts once 
+# the AMF is healthy (service_healthy), connecting to it via the 
+# NGAP/SCTP protocol.
+# ---
+# 模拟 5G 基站（gNodeB）。仅在 AMF 处于健康状态（service_healthy）
+# 后才会启动，并通过 NGAP/SCTP 协议与 AMF 建立连接。
+  gnb:
+    <<: *ueransim
+    container_name: o5g-gnb
+    restart: on-failure
+    depends_on:
+      amf:
+        condition: service_healthy
+    command: ["./nr-gnb", "-c", "/config/gnb.yaml"]
+    
+    volumes:
+      - ./config/ueransim/gnb.yaml:/config/gnb.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.30
+
+  ue:
+    <<: *ueransim
+    container_name: o5g-ue
+    restart: on-failure
+    depends_on:
+      gnb:
+        condition: service_started
+      seed:
+        condition: service_completed_successfully
+      smf:
+        condition: service_started
+      upf:
+        condition: service_started
+    command: ["./nr-ue", "-c", "/config/ue.yaml"]
+    
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - ./config/ueransim/ue.yaml:/config/ue.yaml:ro
+    networks:
+      core:
+        ipv4_address: 10.10.0.31
+
+  webui:
+    profiles: ["webui"]
+    build:
+      context: ./webui
+    image: open5gs-webui:local
+    container_name: o5g-webui
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      DB_URI: mongodb://10.10.0.2/open5gs
+      HOSTNAME: 0.0.0.0
+      PORT: "9999"
+    ports:
+      - "9999:9999"
+    networks:
+      core:
+        ipv4_address: 10.10.0.20
+
+# Isolated bridge network with a 10.10../24 subnet, 
+# using static IPs for communication.
+# --- 
+# 采用隔离的桥接网络（bridge network），
+# 子网为 10.10../24，并通过静态 IP 进行通信。
+networks:
+  core:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.10.0.0/24
+          gateway: 10.10.0.1
+
+volumes:
+  mongo_data:

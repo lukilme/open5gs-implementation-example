@@ -1,0 +1,10 @@
+# Open5GS NRF (sem SCP: NFs conversam direto via NRF)
+nrf:
+  serving:
+    - plmn_id:
+        mcc: 999
+        mnc: 70
+  sbi:
+    server:
+      - address: 10.10.0.10
+        port: 7777

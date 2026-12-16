@@ -1,0 +1,8 @@
+ausf:
+  sbi:
+    server:
+      - address: 10.10.0.14
+        port: 7777
+    client:
+      nrf:
+        - uri: http://10.10.0.10:7777

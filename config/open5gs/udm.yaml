@@ -1,0 +1,8 @@
+udm:
+  sbi:
+    server:
+      - address: 10.10.0.15
+        port: 7777
+    client:
+      nrf:
+        - uri: http://10.10.0.10:7777

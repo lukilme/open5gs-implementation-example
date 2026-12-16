@@ -1,0 +1,8 @@
+bsf:
+  sbi:
+    server:
+      - address: 10.10.0.19
+        port: 7777
+    client:
+      nrf:
+        - uri: http://10.10.0.10:7777
